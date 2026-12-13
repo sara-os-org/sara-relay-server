@@ -110,6 +110,10 @@ pub enum ToPhone {
         /// Sara is working on this thread now.
         working: bool,
     },
+    /// Entries the phone holds for `thread` were removed on the computer (the user cleared
+    /// the conversation or deleted a thread): drop the copy, read the latest page again and
+    /// watch from there.
+    Reset { thread: i64 },
     /// The approvals waiting for an answer changed: ask again with [`Call::Approvals`].
     ApprovalsChanged {
         pending: u32,

@@ -113,8 +113,8 @@ pin the exact shape).
    once the user confirms (or closes if the user declines).
 2. Phone → `{"t":"call","id":N,"call":{"c":"…",…}}`; computer → exactly one
    `{"t":"reply","id":N,"body":{"r":"…",…}}`.
-3. Computer → `{"t":"update",…}` (watched thread), `{"t":"approvals_changed",…}`,
-   `{"t":"revoked"}` on its own.
+3. Computer → `{"t":"update",…}` (watched thread), `{"t":"reset",…}`,
+   `{"t":"approvals_changed",…}`, `{"t":"revoked"}` on its own.
 
 Calls: `status`, `threads`, `page`, `watch`, `send`, `check`, `stop`, `approvals`, `answer`,
 `push_token`.
@@ -123,9 +123,12 @@ Calls: `status`, `threads`, `page`, `watch`, `send`, `check`, `stop`, `approvals
 
 The computer's conversation record is the only copy that counts. Entries have increasing
 ids; the entry of an answer that is still streaming is sent again with the same id and
-longer text (replace it). `watch` with the newest id the phone holds gets every newer entry
-and every held entry that changed, then live changes. After a reconnect the phone watches
-again from its newest id; if `generation` changed, it drops its copy first.
+longer text (replace it). On every new session the phone reads the latest `page` (it
+replaces what the phone shows) and then `watch`es from the newest id it got: every newer
+entry, and recent entries that changed, follow, then live changes. If entries the phone
+holds are removed on the computer (the user cleared the conversation), the computer sends
+`reset` and the phone reads the page again. If `generation` changed, the phone drops
+everything it holds for that computer, cursors included.
 
 ### Sending once
 
