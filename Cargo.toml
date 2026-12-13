@@ -1,17 +1,31 @@
 [workspace]
-members = ["channel"]
+members = ["channel", "wire"]
 resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/sara-os-org/sara-relay-server"
 
 [package]
 name = "sara-relay-server"
-version = "0.1.0"
-edition = "2021"
+description = "Relay that connects a SaraOS computer and the Sara phone app without port forwarding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread","macros","net","sync","time"] }
+sara-channel = { path = "channel" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
 tokio-tungstenite = "0.28"
-futures-util = {version = "0.3", features = ["sink"]}
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+sha2 = "0.11"
+rustls-acme = { version = "0.15", default-features = false, features = ["ring", "tls12", "webpki-roots"] }
 
 [dev-dependencies]
 sara-channel = { path = "channel" }
