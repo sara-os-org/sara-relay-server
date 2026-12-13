@@ -21,7 +21,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{mpsc, oneshot},
-    time::timeout,
+    time::{sleep_until, timeout, Instant},
 };
 use tokio_tungstenite::{
     accept_hdr_async_with_config,
@@ -298,7 +298,9 @@ impl Relay {
         let Ok(session) = sara_channel::random::<16>() else {
             return self.refuse(&mut ws, Refusal::Busy).await;
         };
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
+        // Register the session before the listener can see it, so a quick answer finds it.
+        lock(&self.pending).insert((mailbox, session), tx);
         let sessions = {
             let map = lock(&self.listeners);
             match map.get(&mailbox) {
@@ -317,14 +319,29 @@ impl Relay {
         };
         let sessions = match sessions {
             Ok(s) => s,
-            Err(r) => return self.refuse(&mut ws, r).await,
+            Err(r) => {
+                lock(&self.pending).remove(&(mailbox, session));
+                return self.refuse(&mut ws, r).await;
+            }
         };
         let _session = Count(sessions);
-        lock(&self.pending).insert((mailbox, session), tx);
-        let answered = tokio::select! {
-            pc = timeout(self.settings.answer, rx) => pc.ok().and_then(|r| r.ok()),
-            // The phone gave up (or broke the protocol) while waiting.
-            _ = ws.next() => None,
+        let deadline = Instant::now() + self.settings.answer;
+        let answered = loop {
+            tokio::select! {
+                pc = &mut rx => break pc.ok(),
+                _ = sleep_until(deadline) => break None,
+                msg = ws.next() => match msg {
+                    // Keepalives while the computer opens its answer don't cancel the attempt.
+                    Some(Ok(Message::Ping(_))) => {
+                        if timeout(self.settings.write, ws.flush()).await.ok().and_then(|r| r.ok()).is_none() {
+                            break None;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
+                    // The phone gave up (or broke the protocol) while waiting.
+                    _ => break None,
+                },
+            }
         };
         lock(&self.pending).remove(&(mailbox, session));
         let Some(mut pc) = answered else {
@@ -554,6 +571,33 @@ mod tests {
         .unwrap();
         send(&mut pc, reply).await;
         assert!(hs.finish(&read(&mut phone).await.unwrap()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn keepalive_while_waiting_for_the_answer() {
+        let (addr, _relay) = start(Registration::Open, Settings::default()).await;
+        let secret: Key = ch::random().unwrap();
+        let mailbox = ch::mailbox_of(&secret);
+        let mut l = listen(addr, secret).await;
+        let mut phone = connect(addr, Hello::Dial { mailbox }).await;
+        let Some(Notice::Incoming(session)) = notice(&mut l).await else {
+            panic!("no incoming")
+        };
+        // The phone pings before the computer answers; the attempt goes on.
+        phone.send(Message::Ping(vec![1].into())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut pc = connect(addr, Hello::Answer { secret, session }).await;
+        assert_eq!(notice(&mut pc).await, Some(Notice::Paired));
+        loop {
+            match timeout(Duration::from_secs(3), phone.next()).await {
+                Ok(Some(Ok(Message::Pong(_)))) => continue,
+                Ok(Some(Ok(Message::Binary(b)))) => {
+                    assert_eq!(Notice::decode(&b), Some(Notice::Paired));
+                    break;
+                }
+                other => panic!("phone got {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

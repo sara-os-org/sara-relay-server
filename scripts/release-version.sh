@@ -51,10 +51,12 @@ released "$new" && err "v$new is already released. Leave the version empty or gi
 if [ "$new" != "$cur" ]; then
   sed -i "/^\[workspace.package\]/,/^\[/s/^version = \".*\"/version = \"$new\"/" Cargo.toml
   [ "$(read_version)" = "$new" ] || err "could not write $new into Cargo.toml"
-  # Only the workspace's own packages change in Cargo.lock; dependencies stay where they are.
+  # Only the workspace's own packages change in Cargo.lock (one version line out and one in
+  # for each member); dependencies stay where they are.
   cargo update --workspace --quiet
+  members=$(cargo metadata --no-deps --format-version 1 | jq '.packages | length')
   changed=$(git diff --numstat Cargo.lock | awk '{print $1 + $2}')
-  [ "${changed:-0}" -le 4 ] || {
+  [ "${changed:-0}" -le $((members * 2)) ] || {
     git diff Cargo.lock
     err "cargo update changed more than the workspace versions in Cargo.lock"
   }
