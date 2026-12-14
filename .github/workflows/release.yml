@@ -1,0 +1,136 @@
+# Release button: Actions → "Release" → Run workflow (from main).
+#
+#   version empty   last version + 1 in the last number (0.1.0 → 0.1.1)
+#   version 0.2.0   that version
+#
+# Checks that main's CI passed, writes the version into Cargo.toml and Cargo.lock on main,
+# builds static (musl) sara-relay-server for x86_64 and aarch64, smoke-tests it, signs each
+# archive with a GitHub build-provenance attestation (verify: `gh attestation verify <file>
+# --repo sara-os-org/sara-relay-server`), and publishes tag v<version> with the archives and
+# SHA256SUMS. SaraOS's upstream-update workflow opens the package PR from the new tag.
+name: Release
+run-name: "Release ${{ inputs.version || '(next)' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.2.0. Empty: last version + 1"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Version (CI check, bump on main)
+    if: github.ref == 'refs/heads/main'
+    runs-on: avrea-ubuntu-24.04-2-vcpu
+    timeout-minutes: 70
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+      sha: ${{ steps.bump.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: main CI passed
+        run: |
+          for _ in $(seq 120); do
+            read -r sha status conclusion url < <(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.head_sha) \(.status) \(.conclusion) \(.html_url)"')
+            if [ -z "$sha" ] || [ "$sha" = null ]; then echo "::error::no CI run on main"; exit 1; fi
+            if [ "$status" = completed ]; then
+              if [ "$conclusion" != success ]; then
+                echo "::error::main CI (${sha::7}) is $conclusion: $url"; exit 1
+              fi
+              git merge-base --is-ancestor "$sha" HEAD || { echo "::error::CI is for another revision"; exit 1; }
+              git diff --quiet "$sha" HEAD -- . ':(exclude)*.md' || { echo "::error::Source changed since successful CI ($sha)"; exit 1; }
+              echo "main CI passed (${sha::7})"; exit 0
+            fi
+            echo "main CI (${sha::7}) is running; waiting"
+            sleep 30
+          done
+          echo "::error::main CI did not finish within 60 minutes"; exit 1
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Choose the version and commit it to main
+        id: bump
+        run: scripts/release-version.sh "$INPUT"
+
+  build:
+    needs: version
+    runs-on: avrea-ubuntu-24.04-4-vcpu
+    timeout-minutes: 45
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: zig + cargo-zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install -q ziglang cargo-zigbuild
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          for t in x86_64 aarch64; do
+            cargo zigbuild --locked --release -p sara-relay-server --target "$t-unknown-linux-musl"
+          done
+      - name: Pack
+        run: |
+          mkdir -p dist
+          for t in x86_64 aarch64; do
+            d="sara-relay-server-$t-linux"
+            rm -rf "$d" && mkdir -p "$d"
+            cp "target/$t-unknown-linux-musl/release/sara-relay-server" "$d/"
+            cp -r packaging LICENSE README.md README.ko.md PROTOCOL.md "$d/"
+            tar -czf "dist/$d.tar.gz" "$d"
+          done
+          (cd dist && sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS)
+      - name: Smoke test (x86_64 binary)
+        run: |
+          d=$(mktemp -d)
+          tar -xzf dist/sara-relay-server-x86_64-linux.tar.gz -C "$d"
+          bin="$d/sara-relay-server-x86_64-linux/sara-relay-server"
+          "$bin" version | grep -qF "${TAG#v}" || { echo "::error::the binary does not report ${TAG#v}"; exit 1; }
+          SARA_RELAY_STATE_DIR="$d/state" "$bin" invite | grep -Eq '^[0-9A-Z]{4}(-[0-9A-Z]{4}){3}$'
+          SARA_RELAY_LISTEN=127.0.0.1:18765 SARA_RELAY_STATE_DIR="$d/state" "$bin" & pid=$!
+          sleep 1
+          code=$(curl -s -o /dev/null --max-time 3 -w '%{http_code}' -H 'Connection: Upgrade' \
+            -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+            -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' http://127.0.0.1:18765/ || true)
+          kill "$pid"
+          [ "$code" = 101 ] || { echo "::error::no WebSocket upgrade ($code)"; exit 1; }
+      - name: Sign (build provenance)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.version.outputs.sha }}
+        run: |
+          tags=$(git ls-remote --tags --refs origin "refs/tags/$TAG")
+          if [[ -n "$tags" && ${tags%%$'\t'*} != "$SHA" ]]; then
+            echo "::error::Existing tag points at another commit"; exit 1
+          fi
+          gh release create "$TAG" dist/* --target "$SHA" --title "$TAG" --generate-notes --latest

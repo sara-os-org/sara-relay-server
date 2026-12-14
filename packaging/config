@@ -1,0 +1,31 @@
+# Sara relay settings (environment variables, one per line).
+# After a change: sudo systemctl restart sara-relay-server
+# Every setting: sara-relay-server --help
+
+# Plain ws:// address. 127.0.0.1 = this computer only; a reverse proxy with HTTPS can
+# forward to it (packaging/examples/Caddyfile).
+SARA_RELAY_LISTEN=127.0.0.1:8765
+
+# Who may use this relay: invite (a computer needs a one-time code from
+# `sudo -u sara-relay sara-relay-server invite` the first time), open (any computer), or
+# closed (only computers admitted before).
+SARA_RELAY_REGISTRATION=invite
+
+# Phones connect from the internet, so they need HTTPS (wss://). Either give your domain
+# (DNS pointing to this machine, port 443 reachable from the internet) for an automatic
+# Let's Encrypt certificate (then the relay listens on 0.0.0.0:443 unless
+# SARA_RELAY_LISTEN says otherwise):
+#SARA_RELAY_DOMAIN=relay.example.com
+#SARA_RELAY_ACME_EMAIL=you@example.com
+# ...or your own certificate files (readable by the sara-relay user; `systemctl reload`
+# after renewing):
+#SARA_RELAY_TLS_CERT=/etc/sara-relay-server/fullchain.pem
+#SARA_RELAY_TLS_KEY=/etc/sara-relay-server/privkey.pem
+#SARA_RELAY_LISTEN=0.0.0.0:443
+
+# Behind your own reverse proxy: its address, so rate limits see the real client.
+# (Addresses are only held in memory for rate limiting and never written to logs.)
+#SARA_RELAY_TRUSTED_PROXIES=127.0.0.1
+
+# Open connections at once.
+#SARA_RELAY_MAX_CONNECTIONS=1024

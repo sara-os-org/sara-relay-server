@@ -1,0 +1,6 @@
+# Caddy in front of the relay: automatic HTTPS, the relay itself on 127.0.0.1:8765.
+# Set SARA_RELAY_TRUSTED_PROXIES=127.0.0.1 in /etc/sara-relay-server/config.
+# Caddy does not log requests unless you add a `log` directive; keep it that way.
+relay.example.com {
+	reverse_proxy 127.0.0.1:8765
+}
