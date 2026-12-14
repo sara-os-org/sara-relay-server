@@ -102,8 +102,8 @@ pub struct Relay {
     admission: Admission,
     listeners: Mutex<HashMap<Key, Listener>>,
     pending: Mutex<HashMap<(Key, SessionId), oneshot::Sender<Socket>>>,
-    by_ip: Limiter<IpAddr>,
-    by_mailbox: Limiter<Key>,
+    by_ip: Limiter,
+    by_mailbox: Limiter,
     next: AtomicU64,
     pub stats: Stats,
 }

@@ -7,25 +7,15 @@
 전해 줘요. 메시지는 휴대폰과 컴퓨터 사이에서 종단 간 암호화돼서 중계 서버는 암호문만 다뤄요.
 메시지를 저장하지 않고, 누가 접속했는지 기록하지도 않아요.
 
-따로 고르지 않으면 SaraOS는 공식 중계 서버를 써요. 연결이 내가 관리하는 기기로만 지나가게 하고 싶으면
-직접 운영하세요.
+모바일 앱과 공식 중계 서비스는 준비 중이에요. 독립 서버는 아래 방법으로 설치할 수 있어요.
 
 - Rust 바이너리 하나로 돌아가요. 데이터베이스와 Docker는 필요 없어요.
-- Linux x86_64·arm64에서 돌아가요. SaraOS에서는 `sara-relay-server` 패키지로 설치해요.
+- Linux x86_64·arm64에서 돌아가요.
 - 휴대폰이 HTTPS(`wss://`)로 닿을 수 있는 주소가 필요해요. 보통 도메인을 써요.
 
 바이트 단위의 동작은 [PROTOCOL.md](PROTOCOL.md)에 있어요.
 
 ## 설치
-
-### SaraOS에서
-
-```sh
-sudo pacman -S sara-relay-server
-sudo systemctl enable --now sara-relay-server
-```
-
-### 다른 Linux 기기에서
 
 1. [최신 릴리스](https://github.com/sara-os-org/sara-relay-server/releases/latest)에서
    `sara-relay-server-<arch>-linux.tar.gz`를 받아요.
@@ -41,6 +31,7 @@ sudo systemctl enable --now sara-relay-server
    sudo install -Dm644 packaging/sysusers.d/sara-relay-server.conf /etc/sysusers.d/sara-relay-server.conf
    sudo install -Dm640 packaging/config /etc/sara-relay-server/config
    sudo systemd-sysusers
+   sudo systemctl daemon-reload
    sudo systemctl enable --now sara-relay-server
    ```
 
@@ -51,7 +42,7 @@ sudo systemctl enable --now sara-relay-server
 
 - **인증서 자동 발급**: 도메인의 DNS를 이 기기로 향하게 하고 443 포트를 열어 둔 뒤
   `SARA_RELAY_DOMAIN=relay.example.com`을 적어요. `SARA_RELAY_ACME_EMAIL`은 적지 않아도 돼요.
-  그러면 중계 서버가 Let's Encrypt 인증서를 직접 받고 갱신해요.
+  `SARA_RELAY_LISTEN=127.0.0.1:8765` 줄을 주석 처리하면 중계 서버가 443 포트에서 Let's Encrypt 인증서를 직접 받고 갱신해요.
 - **가진 인증서 쓰기**: `SARA_RELAY_TLS_CERT`, `SARA_RELAY_TLS_KEY`,
   `SARA_RELAY_LISTEN=0.0.0.0:443`을 적어요. 인증서를 갱신한 뒤에는
   `sudo systemctl reload sara-relay-server`를 실행해요.
@@ -95,7 +86,7 @@ sudo systemctl enable --now sara-relay-server
 ## 중계 서버가 보는 것과 남기는 것
 
 - **연결 중에 보는 것**: IP 주소, 연결 시각, 메시지 크기, 메시지 길을 찾는 무작위 메일함·세션 ID.
-  주소는 접속 횟수 제한에만 쓰고 메모리에만 둬요.
+  접속 횟수는 실행할 때마다 키가 달라지는 해시값으로 메모리에서만 집계해요.
 - **보지 못하는 것**: 메시지, 키, 휴대폰이 누구인지, 알림 토큰.
 - **디스크에 남기는 것**: 설정, 받아 준 컴퓨터의 ID(`invite`·`closed`), 아직 안 쓴 초대 코드(해시),
   `SARA_RELAY_DOMAIN`을 쓰면 인증서.

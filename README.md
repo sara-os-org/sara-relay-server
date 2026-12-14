@@ -7,25 +7,16 @@ port forwarding: both connect out to the relay, and the relay passes messages be
 Messages are end-to-end encrypted between your phone and your computer, so the relay only
 ever handles ciphertext. It stores no messages and keeps no logs of who connected.
 
-SaraOS uses the official relay unless you choose your own. Run your own when you want the
-connection to go only through a machine you control.
+The phone app and hosted relay are in development. To run an independent relay, follow the
+Linux installation steps below.
 
 - One Rust binary, no database, no Docker.
-- Linux x86_64 and arm64. SaraOS has it as the package `sara-relay-server`.
+- Linux x86_64 and arm64.
 - Needs an address phones can reach over HTTPS (`wss://`), usually a domain.
 
 How it works, byte by byte: [PROTOCOL.md](PROTOCOL.md).
 
 ## Install
-
-### On SaraOS
-
-```sh
-sudo pacman -S sara-relay-server
-sudo systemctl enable --now sara-relay-server
-```
-
-### On another Linux machine
 
 1. Download `sara-relay-server-<arch>-linux.tar.gz` from the
    [latest release](https://github.com/sara-os-org/sara-relay-server/releases/latest).
@@ -41,6 +32,7 @@ sudo systemctl enable --now sara-relay-server
    sudo install -Dm644 packaging/sysusers.d/sara-relay-server.conf /etc/sysusers.d/sara-relay-server.conf
    sudo install -Dm640 packaging/config /etc/sara-relay-server/config
    sudo systemd-sysusers
+   sudo systemctl daemon-reload
    sudo systemctl enable --now sara-relay-server
    ```
 
@@ -50,7 +42,8 @@ Phones connect from the internet, so the relay needs HTTPS. Pick one, in
 `/etc/sara-relay-server/config`, then `sudo systemctl restart sara-relay-server`:
 
 - **Automatic certificate.** Point your domain's DNS at this machine, open port 443, and set
-  `SARA_RELAY_DOMAIN=relay.example.com` (optionally `SARA_RELAY_ACME_EMAIL`). The relay gets
+  `SARA_RELAY_DOMAIN=relay.example.com` (optionally `SARA_RELAY_ACME_EMAIL`). Comment out the sample
+  `SARA_RELAY_LISTEN=127.0.0.1:8765` line to let the relay listen on port 443. It gets
   and renews a Let's Encrypt certificate itself.
 - **Your own certificate.** Set `SARA_RELAY_TLS_CERT`, `SARA_RELAY_TLS_KEY` and
   `SARA_RELAY_LISTEN=0.0.0.0:443`. After renewing, `sudo systemctl reload sara-relay-server`.
@@ -94,8 +87,8 @@ computer is decided on the computer (Settings → AI → Mobile devices), never 
 ## What the relay sees and keeps
 
 - **Sees while connected:** IP addresses, connection times, message sizes, and the random
-  mailbox and session ids that route messages. Addresses are held in memory for rate limits
-  only.
+  mailbox and session ids that route messages. Rate limits use in-memory hashes with a new
+  random key on each restart.
 - **Never sees:** messages, keys, your phone's identity, notification tokens.
 - **Keeps on disk:** its settings, the ids of admitted computers (`invite`/`closed` modes),
   unused invite codes (hashed) and, with `SARA_RELAY_DOMAIN`, its certificate.
