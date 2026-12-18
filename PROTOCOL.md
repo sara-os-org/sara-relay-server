@@ -39,6 +39,7 @@ The first binary message is a **hello**:
 | Listen (computer, control) | `01 01` ‖ secret[32] ‖ n[1] ‖ invite[n] (n = 0 without an invite, ≤ 64) |
 | Dial (phone) | `01 02` ‖ mailbox[32] |
 | Answer (computer, data) | `01 03` ‖ secret[32] ‖ session[16] |
+| Dial by code | `01 04` ‖ code[4] (big-endian) |
 
 The relay sends **notices**:
 
@@ -47,6 +48,7 @@ The relay sends **notices**:
 | Ready | `01` | The computer listens on its mailbox. |
 | Paired | `02` | Both ends are connected; from now on every binary message is the other end's, verbatim and in order. |
 | Incoming | `10` ‖ session[16] | (to a listener) A phone dialled: open a new connection and send Answer with this session within 15 s. |
+| Code | `03` ‖ code[4] | (to a listener) The pairing code it claimed (below). |
 | Error | `EE` ‖ code[1] | Sent right before the relay closes. |
 
 Error codes: `1` bad hello, `2` invite required, `3` invite invalid, `4` offline (no computer
@@ -58,6 +60,16 @@ Flow: the computer keeps one Listen connection open. A phone Dials; the relay se
 to the listener; the computer opens a second connection with Answer; the relay sends Paired to
 both and forwards. Each phone session uses its own pair of connections, so ending one never
 disturbs another. At most 8 phone connections per mailbox; dials and hellos are rate-limited.
+
+**Pairing codes.** A listener may send `20` (claim) on its control connection after Ready.
+The relay answers Code with the smallest number no other listener holds, and from then on a
+Dial by code with that number works like a Dial to the listener's mailbox. A code lasts
+10 minutes and 3 dials, whichever ends first; claiming again replaces it, `21` (release) or
+closing the listener ends it. A code that reaches nobody gets error `4` (offline). The
+number only routes a dial: it proves nothing, so whatever runs over the paired connection
+must authenticate the two ends itself (SaraOS device sharing runs SPAKE2 on the words that
+go with the number). Any other message from a listener ends it, and relays from before
+this addition end a listener that claims, so a client treats that as "no codes here".
 
 **Admission** (relay setting): `open` admits any computer and stores nothing. `invite` (the
 default) admits a computer the first time it Listens with a one-time invite code made by the

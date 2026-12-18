@@ -21,11 +21,15 @@ pub enum Hello {
     Dial { mailbox: Key },
     /// PC, data connection: take the phone connection announced as `session`.
     Answer { secret: Key, session: SessionId },
+    /// Reach the listener that holds the short pairing `code` ([`Control::Claim`]), without
+    /// knowing its mailbox.
+    DialCode { code: u32 },
 }
 
 const LISTEN: u8 = 1;
 const DIAL: u8 = 2;
 const ANSWER: u8 = 3;
+const DIAL_CODE: u8 = 4;
 
 impl Hello {
     pub fn encode(&self) -> Vec<u8> {
@@ -47,6 +51,10 @@ impl Hello {
                 b.push(ANSWER);
                 b.extend_from_slice(secret);
                 b.extend_from_slice(session);
+            }
+            Hello::DialCode { code } => {
+                b.push(DIAL_CODE);
+                b.extend_from_slice(&code.to_be_bytes());
             }
         }
         b
@@ -77,6 +85,9 @@ impl Hello {
             ANSWER if rest.len() == 32 + SESSION_LEN => Some(Hello::Answer {
                 secret: rest[..32].try_into().ok()?,
                 session: rest[32..].try_into().ok()?,
+            }),
+            DIAL_CODE if rest.len() == 4 => Some(Hello::DialCode {
+                code: u32::from_be_bytes(rest.try_into().ok()?),
             }),
             _ => None,
         }
@@ -134,11 +145,14 @@ pub enum Notice {
     Paired,
     /// A phone dialled the mailbox: answer with a new connection and [`Hello::Answer`].
     Incoming(SessionId),
+    /// (to a listener) The short pairing code it claimed with [`Control::Claim`].
+    Code(u32),
     Error(Refusal),
 }
 
 const READY: u8 = 0x01;
 const PAIRED: u8 = 0x02;
+const CODE: u8 = 0x03;
 const INCOMING: u8 = 0x10;
 const ERROR: u8 = 0xEE;
 
@@ -152,6 +166,11 @@ impl Notice {
                 b.extend_from_slice(s);
                 b
             }
+            Notice::Code(c) => {
+                let mut b = vec![CODE];
+                b.extend_from_slice(&c.to_be_bytes());
+                b
+            }
             Notice::Error(r) => vec![ERROR, *r as u8],
         }
     }
@@ -163,7 +182,41 @@ impl Notice {
             [INCOMING, rest @ ..] if rest.len() == SESSION_LEN => {
                 Some(Notice::Incoming(rest.try_into().ok()?))
             }
+            [CODE, rest @ ..] if rest.len() == 4 => {
+                Some(Notice::Code(u32::from_be_bytes(rest.try_into().ok()?)))
+            }
             [ERROR, r] => Some(Notice::Error(Refusal::from_u8(*r)?)),
+            _ => None,
+        }
+    }
+}
+
+/// A message from a listener to the relay on its control connection, after [`Notice::Ready`].
+/// Relays older than this addition close the listener on any of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Hold a short pairing code that reaches this listener ([`Hello::DialCode`]). The relay
+    /// answers [`Notice::Code`]; a new claim replaces the old one.
+    Claim,
+    /// Give the code back before it expires.
+    Release,
+}
+
+const CLAIM: u8 = 0x20;
+const RELEASE: u8 = 0x21;
+
+impl Control {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Control::Claim => vec![CLAIM],
+            Control::Release => vec![RELEASE],
+        }
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Control> {
+        match b {
+            [CLAIM] => Some(Control::Claim),
+            [RELEASE] => Some(Control::Release),
             _ => None,
         }
     }
@@ -189,13 +242,20 @@ mod tests {
                 secret: [2; 32],
                 session: [3; 16],
             },
+            Hello::DialCode { code: 7 },
+            Hello::DialCode { code: u32::MAX },
         ] {
             assert_eq!(Hello::decode(&h.encode()), Some(h));
+        }
+        assert_eq!(Hello::DialCode { code: 7 }.encode(), [1, 4, 0, 0, 0, 7]);
+        for c in [Control::Claim, Control::Release] {
+            assert_eq!(Control::decode(&c.encode()), Some(c));
         }
         for n in [
             Notice::Ready,
             Notice::Paired,
             Notice::Incoming([9; 16]),
+            Notice::Code(42),
             Notice::Error(Refusal::Offline),
         ] {
             assert_eq!(Notice::decode(&n.encode()), Some(n));
@@ -217,5 +277,8 @@ mod tests {
         listen.push(b'C');
         assert_eq!(Hello::decode(&listen), None);
         assert_eq!(Notice::decode(&[ERROR, 200]), None);
+        assert_eq!(Hello::decode(&[1, 4, 0, 0, 7]), None);
+        assert_eq!(Notice::decode(&[CODE, 0, 7]), None);
+        assert_eq!(Control::decode(&[CLAIM, 0]), None);
     }
 }

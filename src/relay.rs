@@ -6,7 +6,7 @@ use crate::{admission::Admission, limit::Limiter};
 use futures_util::{SinkExt, StreamExt};
 use sara_channel::{
     mailbox_of,
-    relay::{Hello, Notice, Refusal, SessionId},
+    relay::{Control, Hello, Notice, Refusal, SessionId},
     Key,
 };
 use std::{
@@ -58,6 +58,10 @@ pub struct Settings {
     pub dials_per_minute: u32,
     /// Reverse proxies whose `X-Forwarded-For` names the client (for rate limits only).
     pub trusted_proxies: Vec<IpAddr>,
+    /// How long a claimed pairing code reaches its listener.
+    pub code_life: Duration,
+    /// Dials one pairing code allows before it is given up.
+    pub code_dials: u8,
 }
 
 impl Default for Settings {
@@ -72,6 +76,8 @@ impl Default for Settings {
             hellos_per_minute: 60,
             dials_per_minute: 30,
             trusted_proxies: vec![],
+            code_life: Duration::from_secs(10 * 60),
+            code_dials: 3,
         }
     }
 }
@@ -91,6 +97,14 @@ enum Event {
     Replaced,
 }
 
+/// A short pairing code held by a listener ([`Control::Claim`]).
+struct Claim {
+    mailbox: Key,
+    listener: u64,
+    expires: Instant,
+    dials_left: u8,
+}
+
 struct Listener {
     id: u64,
     tx: mpsc::Sender<Event>,
@@ -102,6 +116,7 @@ pub struct Relay {
     admission: Admission,
     listeners: Mutex<HashMap<Key, Listener>>,
     pending: Mutex<HashMap<(Key, SessionId), oneshot::Sender<Socket>>>,
+    codes: Mutex<HashMap<u32, Claim>>,
     by_ip: Limiter,
     by_mailbox: Limiter,
     next: AtomicU64,
@@ -130,6 +145,7 @@ impl Relay {
             admission,
             listeners: Mutex::default(),
             pending: Mutex::default(),
+            codes: Mutex::default(),
             next: AtomicU64::new(1),
             stats: Stats::default(),
         })
@@ -140,8 +156,10 @@ impl Relay {
         &self.admission
     }
 
-    /// Periodic cleanup of rate-limit state and expired invites.
+    /// Periodic cleanup of rate-limit state, expired pairing codes and expired invites.
     pub fn sweep(&self) {
+        let now = Instant::now();
+        lock(&self.codes).retain(|_, c| c.expires > now);
         self.by_ip.sweep();
         self.by_mailbox.sweep();
         self.admission.prune();
@@ -167,6 +185,10 @@ impl Relay {
             Hello::Listen { secret, invite } => self.listen(ws, secret, invite).await,
             Hello::Dial { mailbox } => self.dial(ws, mailbox).await,
             Hello::Answer { secret, session } => self.answer(ws, secret, session).await,
+            Hello::DialCode { code } => match self.use_code(code) {
+                Some(mailbox) => self.dial(ws, mailbox).await,
+                None => self.refuse(&mut ws, Refusal::Offline).await,
+            },
         }
     }
 
@@ -246,8 +268,9 @@ impl Relay {
             let _ = old.tx.try_send(Event::Replaced);
         }
         self.stats.listening.fetch_add(1, Ordering::Relaxed);
-        let replaced = self.serve_listener(&mut ws, &mut rx).await;
+        let replaced = self.serve_listener(&mut ws, &mut rx, mailbox, id).await;
         self.stats.listening.fetch_sub(1, Ordering::Relaxed);
+        lock(&self.codes).retain(|_, c| c.listener != id);
         {
             let mut map = lock(&self.listeners);
             if map.get(&mailbox).is_some_and(|l| l.id == id) {
@@ -262,7 +285,13 @@ impl Relay {
     }
 
     /// Runs a listener until it ends. `true`: another connection took the mailbox.
-    async fn serve_listener(&self, ws: &mut Socket, rx: &mut mpsc::Receiver<Event>) -> bool {
+    async fn serve_listener(
+        &self,
+        ws: &mut Socket,
+        rx: &mut mpsc::Receiver<Event>,
+        mailbox: Key,
+        id: u64,
+    ) -> bool {
         if self.notice(ws, Notice::Ready).await.is_none() {
             return false;
         }
@@ -285,10 +314,57 @@ impl Relay {
                         }
                     }
                     Ok(Some(Ok(Message::Pong(_)))) => {}
+                    Ok(Some(Ok(Message::Binary(b)))) => match Control::decode(&b) {
+                        Some(Control::Claim) => {
+                            let code = self.claim(mailbox, id);
+                            if self.notice(ws, Notice::Code(code)).await.is_none() {
+                                return false;
+                            }
+                        }
+                        Some(Control::Release) => {
+                            lock(&self.codes).retain(|_, c| c.listener != id);
+                        }
+                        None => return false,
+                    },
                     _ => return false,
                 },
             }
         }
+    }
+
+    /// Gives a listener the smallest free pairing code, replacing one it held. Small numbers
+    /// keep codes short; the code only routes a dial, so guessing one gains nothing.
+    fn claim(&self, mailbox: Key, listener: u64) -> u32 {
+        let now = Instant::now();
+        let mut codes = lock(&self.codes);
+        codes.retain(|_, c| c.listener != listener && c.expires > now);
+        let code = (1..).find(|n| !codes.contains_key(n)).unwrap_or(1);
+        codes.insert(
+            code,
+            Claim {
+                mailbox,
+                listener,
+                expires: now + self.settings.code_life,
+                dials_left: self.settings.code_dials,
+            },
+        );
+        code
+    }
+
+    /// The mailbox a pairing code reaches, using up one of its dials.
+    fn use_code(&self, code: u32) -> Option<Key> {
+        let mut codes = lock(&self.codes);
+        let claim = codes.get_mut(&code)?;
+        if claim.expires <= Instant::now() || claim.dials_left == 0 {
+            codes.remove(&code);
+            return None;
+        }
+        claim.dials_left -= 1;
+        let mailbox = claim.mailbox;
+        if claim.dials_left == 0 {
+            codes.remove(&code);
+        }
+        Some(mailbox)
     }
 
     async fn dial(&self, mut ws: Socket, mailbox: Key) {
@@ -598,6 +674,76 @@ mod tests {
                 other => panic!("phone got {other:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn pairing_codes_reach_their_listener_a_few_times() {
+        let settings = Settings {
+            code_dials: 2,
+            ..Settings::default()
+        };
+        let (addr, relay) = start(Registration::Open, settings).await;
+        let (a, b): (Key, Key) = (ch::random().unwrap(), ch::random().unwrap());
+        let mut la = listen(addr, a).await;
+        let mut lb = listen(addr, b).await;
+        send(&mut la, Control::Claim.encode()).await;
+        assert_eq!(notice(&mut la).await, Some(Notice::Code(1)));
+        send(&mut lb, Control::Claim.encode()).await;
+        assert_eq!(notice(&mut lb).await, Some(Notice::Code(2)));
+        // Claiming again replaces the old code (and takes the smallest free one).
+        send(&mut la, Control::Claim.encode()).await;
+        assert_eq!(notice(&mut la).await, Some(Notice::Code(1)));
+
+        // A dial by code reaches B's mailbox and pairs like a dial by mailbox.
+        let mut d = connect(addr, Hello::DialCode { code: 2 }).await;
+        let mut ans = answer(addr, &mut lb, b).await;
+        assert_eq!(notice(&mut d).await, Some(Notice::Paired));
+        send(&mut d, b"hi".to_vec()).await;
+        assert_eq!(read(&mut ans).await.as_deref(), Some(&b"hi"[..]));
+
+        // The second dial is the last; the code is gone after it.
+        let mut d2 = connect(addr, Hello::DialCode { code: 2 }).await;
+        let _ = answer(addr, &mut lb, b).await;
+        assert_eq!(notice(&mut d2).await, Some(Notice::Paired));
+        let mut d3 = connect(addr, Hello::DialCode { code: 2 }).await;
+        assert_eq!(notice(&mut d3).await, Some(Notice::Error(Refusal::Offline)));
+
+        // Released, or the listener gone: the code reaches nobody.
+        send(&mut la, Control::Release.encode()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut d4 = connect(addr, Hello::DialCode { code: 1 }).await;
+        assert_eq!(notice(&mut d4).await, Some(Notice::Error(Refusal::Offline)));
+        send(&mut la, Control::Claim.encode()).await;
+        assert_eq!(notice(&mut la).await, Some(Notice::Code(1)));
+        drop(la);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(lock(&relay.codes).is_empty());
+        let mut d5 = connect(addr, Hello::DialCode { code: 1 }).await;
+        assert_eq!(notice(&mut d5).await, Some(Notice::Error(Refusal::Offline)));
+    }
+
+    #[tokio::test]
+    async fn pairing_codes_expire() {
+        let settings = Settings {
+            code_life: Duration::from_millis(200),
+            ..Settings::default()
+        };
+        let (addr, relay) = start(Registration::Open, settings).await;
+        let secret: Key = ch::random().unwrap();
+        let mut l = listen(addr, secret).await;
+        send(&mut l, Control::Claim.encode()).await;
+        assert_eq!(notice(&mut l).await, Some(Notice::Code(1)));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut d = connect(addr, Hello::DialCode { code: 1 }).await;
+        assert_eq!(notice(&mut d).await, Some(Notice::Error(Refusal::Offline)));
+        send(&mut l, Control::Claim.encode()).await;
+        assert_eq!(notice(&mut l).await, Some(Notice::Code(1)));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        relay.sweep();
+        assert!(lock(&relay.codes).is_empty());
+        // Anything else from a listener still ends it.
+        send(&mut l, vec![0x7F]).await;
+        assert!(read(&mut l).await.is_none());
     }
 
     #[tokio::test]
