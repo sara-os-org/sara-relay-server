@@ -1365,7 +1365,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sara-channel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "curve25519-dalek",
  "getrandom 0.3.4",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "sara-relay-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "rustls-acme",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "sara-remote-wire"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
