@@ -17,8 +17,13 @@ pub struct Limiter {
 
 impl Limiter {
     pub fn new(per_minute: u32, burst: u32) -> Self {
+        Self::with_rate(per_minute as f64, burst)
+    }
+
+    /// Like [`Limiter::new`] for rates under one a minute.
+    pub fn with_rate(per_minute: f64, burst: u32) -> Self {
         Limiter {
-            per_minute: per_minute as f64,
+            per_minute,
             burst: burst.max(1) as f64,
             hasher: RandomState::new(),
             buckets: Mutex::new(HashMap::new()),

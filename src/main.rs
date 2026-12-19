@@ -5,6 +5,7 @@
 
 mod admission;
 mod limit;
+mod push;
 mod relay;
 mod tls;
 
@@ -27,6 +28,8 @@ USAGE
   sara-relay-server invite [--days N]  print a one-time invite code (default 7 days)
   sara-relay-server mailboxes          list admitted computers (mailbox ids)
   sara-relay-server revoke <id>        remove an admitted computer (8+ characters of its id)
+  sara-relay-server push-key [FILE]    make the notification ticket key (default STATE_DIR/push.key)
+                                       if missing, and print its public key for the phone app
   sara-relay-server version
 
 SETTINGS (environment; /etc/sara-relay-server/config for the service)
@@ -41,6 +44,14 @@ SETTINGS (environment; /etc/sara-relay-server/config for the service)
   SARA_RELAY_TRUSTED_PROXIES   reverse proxy addresses whose X-Forwarded-For is believed
   SARA_RELAY_MAX_CONNECTIONS   open connections at once (default 1024)
   SARA_RELAY_ALLOW_PLAINTEXT   1: allow ws:// on a non-loopback address (a TLS proxy elsewhere)
+
+NOTIFICATIONS (optional; on when a ticket key and APNs or FCM credentials are set)
+  SARA_PUSH_KEYS               ticket key files, current first (default STATE_DIR/push.key)
+  SARA_PUSH_APNS_KEY           APNs auth key (.p8 file from Apple)
+  SARA_PUSH_APNS_KEY_ID        its key id
+  SARA_PUSH_APNS_TEAM_ID       the Apple developer team id
+  SARA_PUSH_APNS_TOPIC         the iOS app's bundle id
+  SARA_PUSH_FCM_CREDENTIALS    Firebase service account JSON file
 ";
 
 enum TlsSetting {
@@ -159,6 +170,8 @@ fn main() -> ExitCode {
             Err(_) => Err("--days takes a number".into()),
         },
         ["mailboxes"] => mailboxes(),
+        ["push-key"] => push_key(state_dir().join("push.key")),
+        ["push-key", file] => push_key(file.into()),
         ["revoke", id] => admission()
             .revoke(id)
             .map(|id| println!("removed {id}"))
@@ -195,6 +208,16 @@ fn invite(days: u64) -> Result<(), String> {
     })?;
     eprintln!("Enter this code in SaraOS (Settings → AI → Mobile devices → relay). Valid {days} day(s), once:");
     println!("{code}");
+    Ok(())
+}
+
+fn push_key(path: PathBuf) -> Result<(), String> {
+    let k = push::create_key(&path)?;
+    eprintln!(
+        "Ticket key {} (keep it private; back it up). Public key for the phone app:",
+        path.display()
+    );
+    println!("{}", sara_channel::b64(&k.public));
     Ok(())
 }
 
@@ -241,6 +264,7 @@ fn serve() -> Result<(), String> {
 }
 
 async fn run(cfg: Config) -> Result<(), String> {
+    let gateway = push::Gateway::from_env(&cfg.state)?;
     let tls = match &cfg.tls {
         TlsSetting::None => None,
         TlsSetting::Files(cert, key) => Some(tls::Tls::files(cert.clone(), key.clone())?),
@@ -267,6 +291,7 @@ async fn run(cfg: Config) -> Result<(), String> {
             mode: cfg.registration,
             state: cfg.state.clone(),
         },
+        gateway,
     );
     eprintln!(
         "sara-relay-server {} listening on {}://{} (registration: {:?})",
@@ -275,6 +300,13 @@ async fn run(cfg: Config) -> Result<(), String> {
         cfg.listen,
         cfg.registration
     );
+    if let Some(g) = &relay.gateway {
+        eprintln!(
+            "notifications on ({}), ticket key {}",
+            g.services(),
+            g.public_keys()[0]
+        );
+    }
 
     // Housekeeping and the totals-only log line.
     {
@@ -286,8 +318,20 @@ async fn run(cfg: Config) -> Result<(), String> {
                 tick.tick().await;
                 relay.sweep();
                 let s = &relay.stats;
+                let pushes = relay
+                    .gateway
+                    .as_ref()
+                    .map(|g| {
+                        format!(
+                            "; notifications sent {} gone {} failed {}",
+                            g.stats.sent.load(Ordering::Relaxed),
+                            g.stats.gone.load(Ordering::Relaxed),
+                            g.stats.failed.load(Ordering::Relaxed),
+                        )
+                    })
+                    .unwrap_or_default();
                 eprintln!(
-                    "totals: connections {} refused {} paired {}; now listening {} forwarding {}",
+                    "totals: connections {} refused {} paired {}; now listening {} forwarding {}{pushes}",
                     s.connections.load(Ordering::Relaxed),
                     s.refused.load(Ordering::Relaxed),
                     s.paired.load(Ordering::Relaxed),

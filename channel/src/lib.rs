@@ -9,12 +9,14 @@
 //!   (`IKpsk1` for pairing, `IK` for every later session). The PC pins the phone's static key
 //!   at pairing and refuses any session from a key it has not pinned.
 //! - [`Channel`]: ordered, authenticated transport with framing for messages over 64 KiB.
+//! - [`push`]: notification tickets (a phone's notification token sealed to a gateway).
 //!
 //! Discard the WebSocket and all channel state on any error.
 
 use sha2::{Digest, Sha256};
 use snow::{Builder, HandshakeState, TransportState};
 
+pub mod push;
 pub mod relay;
 
 pub type Key = [u8; 32];
@@ -274,6 +276,25 @@ pub fn b64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// Parses base64url without padding (canonical encodings only), any length.
+pub fn unb64_vec(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() * 3 / 4 + 2);
+    for chunk in s.as_bytes().chunks(4) {
+        let mut n = 0u32;
+        for (i, c) in chunk.iter().enumerate() {
+            let v = B64.iter().position(|x| x == c)? as u32;
+            n |= v << (18 - 6 * i);
+        }
+        for i in 0..chunk.len() - 1 {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    (b64(&out) == s).then_some(out)
 }
 
 /// Parses base64url without padding into exactly `N` bytes.

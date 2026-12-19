@@ -29,3 +29,11 @@ SARA_RELAY_REGISTRATION=invite
 
 # Open connections at once.
 #SARA_RELAY_MAX_CONNECTIONS=1024
+
+# Notifications for your own phone app (README, "Notifications"). Off unless set.
+# Ticket key: `sudo -u sara-relay sara-relay-server push-key` (STATE_DIR/push.key).
+#SARA_PUSH_APNS_KEY=/etc/sara-relay-server/apns.p8
+#SARA_PUSH_APNS_KEY_ID=
+#SARA_PUSH_APNS_TEAM_ID=
+#SARA_PUSH_APNS_TOPIC=
+#SARA_PUSH_FCM_CREDENTIALS=/etc/sara-relay-server/fcm.json
