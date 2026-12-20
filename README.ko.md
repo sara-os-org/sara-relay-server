@@ -93,6 +93,13 @@
    SARA_PUSH_FCM_CREDENTIALS=/etc/sara-relay-server/fcm.json
    ```
 
+   파일을 옮기면서 소유자와 권한을 한 번에 맞추려면 예를 들어
+   `sudo install -o root -g sara-relay -m 0640 AuthKey_ABC123DEFG.p8 /etc/sara-relay-server/apns.p8`.
+   APNs 키 하나로 개발 빌드(sandbox)와 스토어 빌드를 모두 보내요. 어느 쪽인지는 앱이 표에 적으니
+   sandbox 설정은 없어요. Firebase 프로젝트 ID는 JSON 파일에서 읽어요. 앱에는 알림 서버 주소
+   (`wss://`와 이 중계 서버의 도메인)와 1번의 공개 키가 들어가야 해요. sara-mobile 코어를 쓰면 둘을
+   `set_push`에 넘겨요.
+
 3. `sudo systemctl restart sara-relay-server`. 기록에 `notifications on (apns+fcm)`과 공개 키가
    나와요. 키를 바꿀 때는 `push-key /var/lib/sara-relay-server/push2.key`로 새 키를 만들고
    `SARA_PUSH_KEYS=/var/lib/sara-relay-server/push2.key,/var/lib/sara-relay-server/push.key`
