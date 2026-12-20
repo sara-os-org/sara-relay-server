@@ -64,9 +64,19 @@ By default the relay only accepts computers you invite.
    sudo -u sara-relay sara-relay-server invite
    ```
 
-2. On SaraOS: **Settings → AI → Mobile devices → Relay server**, enter
-   `wss://relay.example.com` and the code. The computer is admitted for good; the code is
-   used up. Phones need no code: they get the address when they scan the pairing QR code.
+2. On SaraOS: **Settings → AI → Mobile devices → Relay server** (the same setting is under
+   **Settings → Device sharing**), enter `wss://relay.example.com` and the code. The computer
+   is admitted for good, for both the phone link and device sharing; the code is used up.
+   Phones need no code: they get the address when they scan the pairing QR code.
+
+One code per computer. (SaraOS listens on two mailboxes, one for the phone link and one for
+device sharing; the first one admitted vouches for the other, see `PROTOCOL.md`. Relays
+up to 0.2.1 need a separate code for each.)
+
+**Moving computers to this relay from another one.** Change the address on the computer;
+paired phones and the user's other SaraOS computers follow by themselves, and people the
+user shares with are asked whether to follow. Keep the old relay running for a while (30
+days is enough) so that devices that were off at the time learn the new address there.
 
 To let any computer use your relay, set `SARA_RELAY_REGISTRATION=open`. To stop admitting
 new ones, `closed`.
@@ -114,7 +124,7 @@ sends to Apple or Google with only the kind of event and a random reference, and
 | Task | Command |
 |---|---|
 | List admitted computers | `sudo -u sara-relay sara-relay-server mailboxes` |
-| Remove one | `sudo -u sara-relay sara-relay-server revoke <first 8+ characters of its id>`, then `sudo systemctl restart sara-relay-server` to cut a connection that is open now |
+| Remove one | `sudo -u sara-relay sara-relay-server revoke <first 8+ characters of its id>` (its other mailboxes go with it), then `sudo systemctl restart sara-relay-server` to cut a connection that is open now |
 | Logs | `journalctl -u sara-relay-server` (start-up, errors and a totals line every 15 minutes) |
 | Notification key | `sudo -u sara-relay sara-relay-server push-key` prints the public key |
 | Update | install the new binary, `sudo systemctl restart sara-relay-server`. Paired phones reconnect by themselves. |

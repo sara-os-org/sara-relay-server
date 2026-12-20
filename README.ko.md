@@ -63,9 +63,17 @@
    sudo -u sara-relay sara-relay-server invite
    ```
 
-2. SaraOS의 **설정 → AI → 모바일 기기 → 중계 서버**에 `wss://relay.example.com`과 코드를 넣어요.
-   그 컴퓨터는 계속 쓸 수 있게 되고 코드는 사라져요. 휴대폰에는 코드가 필요 없어요. 연결 QR을 스캔할
-   때 주소를 함께 받아요.
+2. SaraOS의 **설정 → AI → 모바일 기기 → 중계 서버**(같은 설정이 **설정 → 기기 간 공유**에도 있어요)에
+   `wss://relay.example.com`과 코드를 넣어요. 그 컴퓨터는 휴대폰 연결과 기기 간 공유 모두 계속 쓸 수
+   있게 되고 코드는 사라져요. 휴대폰에는 코드가 필요 없어요. 연결 QR을 스캔할 때 주소를 함께 받아요.
+
+코드는 컴퓨터마다 하나예요. (SaraOS는 휴대폰 연결과 기기 간 공유에 메일함을 하나씩 써요. 먼저 받아들여진
+메일함이 다른 하나를 보증해요. `PROTOCOL.md`를 보세요. 0.2.1까지의 중계 서버는 메일함마다 코드가 따로
+필요해요.)
+
+**다른 중계 서버에서 이 서버로 옮기기.** 컴퓨터에서 주소만 바꾸면 돼요. 연결한 휴대폰과 내 다른 SaraOS
+컴퓨터는 알아서 따라오고, 함께 주고받는 아는 사람에게는 따라올지 물어봐요. 그때 꺼져 있던 기기가 새
+주소를 알 수 있게 예전 중계 서버를 한동안(30일이면 충분해요) 켜 두세요.
 
 어느 컴퓨터든 쓰게 하려면 `SARA_RELAY_REGISTRATION=open`, 새 컴퓨터를 더 받지 않으려면 `closed`로
 적어요.
@@ -113,7 +121,7 @@
 | 할 일 | 명령 |
 |---|---|
 | 연결된 컴퓨터 보기 | `sudo -u sara-relay sara-relay-server mailboxes` |
-| 하나 빼기 | `sudo -u sara-relay sara-relay-server revoke <id 앞 8자 이상>`. 지금 열려 있는 연결까지 끊으려면 `sudo systemctl restart sara-relay-server` |
+| 하나 빼기 | `sudo -u sara-relay sara-relay-server revoke <id 앞 8자 이상>` (그 컴퓨터의 다른 메일함도 함께 빠져요). 지금 열려 있는 연결까지 끊으려면 `sudo systemctl restart sara-relay-server` |
 | 기록 보기 | `journalctl -u sara-relay-server` (시작, 오류, 15분마다 합계 한 줄) |
 | 알림 키 | `sudo -u sara-relay sara-relay-server push-key`가 공개 키를 보여 줘요 |
 | 업데이트 | 새 바이너리를 설치하고 `sudo systemctl restart sara-relay-server`. 연결된 휴대폰은 알아서 다시 접속해요. |

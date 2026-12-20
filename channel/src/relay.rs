@@ -13,6 +13,21 @@ pub const SESSION_LEN: usize = 16;
 pub type SessionId = [u8; SESSION_LEN];
 /// Longest invite code accepted in a hello.
 pub const MAX_INVITE: usize = 64;
+/// How a voucher starts in a hello's invite field ([`voucher`]). Invite codes never hold `:`.
+const VOUCHER: &str = "v:";
+
+/// The invite field that admits another mailbox of the same computer: it proves that the
+/// computer holds `secret`, the secret of a mailbox this relay already admitted (with an invite
+/// code). SaraOS uses it so that one invite code covers both the phone link and device sharing.
+/// The relay sees that secret anyway whenever the computer listens on it.
+pub fn voucher(secret: &Key) -> String {
+    format!("{VOUCHER}{}", crate::b64(secret))
+}
+
+/// The admitted mailbox's secret in a [`voucher`], or `None` for an ordinary invite code.
+pub fn parse_voucher(invite: &str) -> Option<Key> {
+    crate::unb64(invite.strip_prefix(VOUCHER)?)
+}
 
 /// The first binary message on a new WebSocket.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +283,16 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vouchers() {
+        let secret: Key = crate::random().unwrap();
+        let v = voucher(&secret);
+        assert!(v.len() <= MAX_INVITE);
+        assert_eq!(parse_voucher(&v), Some(secret));
+        assert_eq!(parse_voucher("ABCD-EFGH-JKMN-PQRS"), None);
+        assert_eq!(parse_voucher("v:short"), None);
+    }
 
     #[test]
     fn round_trips() {

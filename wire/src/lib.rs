@@ -147,6 +147,14 @@ pub enum ToPhone {
     },
     /// The user removed this phone on the computer. Forget the pairing.
     Revoked,
+    /// The computer now uses another relay: keep the pairing (the mailbox and both keys stay
+    /// the same), store `relay` in its place and connect there from now on. Arrives on any
+    /// session, also before [`ToPhone::Welcome`] when the phone reached the computer on the
+    /// relay it used before; the computer then closes. Only `wss://` (or `ws://` to the
+    /// phone's own loopback, for tests) is valid; ignore anything else.
+    Moved {
+        relay: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -397,6 +405,16 @@ mod tests {
         assert_eq!(
             String::from_utf8(ToPhone::error(1, ErrorCode::OnComputer, "x").to_json()).unwrap(),
             r#"{"t":"reply","id":1,"body":{"r":"error","code":"on_computer","message":"x"}}"#
+        );
+        assert_eq!(
+            String::from_utf8(
+                ToPhone::Moved {
+                    relay: "wss://relay.example.com".into()
+                }
+                .to_json()
+            )
+            .unwrap(),
+            r#"{"t":"moved","relay":"wss://relay.example.com"}"#
         );
     }
 

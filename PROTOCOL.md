@@ -79,6 +79,13 @@ default) admits a computer the first time it Listens with a one-time invite code
 operator (`sara-relay-server invite`), then remembers its mailbox. `closed` admits only
 mailboxes admitted before. Phones are never registered with the relay.
 
+A computer has more than one mailbox (SaraOS: the phone link and device sharing). Once one
+of them is admitted with a code, the computer admits the others by sending a **voucher**
+in place of the code: `v:` followed by the admitted mailbox's secret in base64url (45
+characters). The relay admits the new mailbox if the vouching one was admitted with a code
+and has vouched for fewer than 3. A relay from before vouchers answers `3` (invite invalid),
+and the computer then needs one code per mailbox.
+
 The relay keeps no queue: a message to an end that is gone is dropped, and the session ends.
 It writes no request contents, addresses or ids to logs; its log has totals only.
 
@@ -129,7 +136,8 @@ pin the exact shape).
 2. Phone → `{"t":"call","id":N,"call":{"c":"…",…}}`; computer → exactly one
    `{"t":"reply","id":N,"body":{"r":"…",…}}`.
 3. Computer → `{"t":"update",…}` (watched thread), `{"t":"reset",…}`,
-   `{"t":"approvals_changed",…}`, `{"t":"revoked"}` on its own.
+   `{"t":"approvals_changed",…}`, `{"t":"revoked"}`, `{"t":"moved","relay":"wss://…"}` on
+   its own.
 
 Calls: `status`, `threads`, `page`, `watch`, `send`, `check`, `stop`, `approvals`, `answer`,
 `push_target`, `notification` (section 5).
@@ -157,6 +165,16 @@ message to Sara and runs each id at most once:
 - `unknown`: never seen (only from `check`): it is safe to send with the same id.
 
 A message sent while Sara is answering joins the running answer, as on the computer.
+
+### Moving to another relay
+
+When the user changes the computer's relay, the computer sends `moved` with the new address
+to every phone connected now, and keeps listening on the relay it used before for 30 days,
+where it answers each new session with `moved` alone and closes. The phone keeps the
+pairing (mailbox and keys do not change), stores the new address and connects there. It
+accepts only `wss://` (or `ws://` to its own loopback). A phone that was away longer than
+that keeps getting `offline` (error `4`) from the old relay; after a few days of that the app
+suggests pairing again with the computer's new QR code.
 
 ### Approvals
 

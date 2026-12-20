@@ -27,7 +27,8 @@ USAGE
   sara-relay-server [serve]            run the relay (settings below)
   sara-relay-server invite [--days N]  print a one-time invite code (default 7 days)
   sara-relay-server mailboxes          list admitted computers (mailbox ids)
-  sara-relay-server revoke <id>        remove an admitted computer (8+ characters of its id)
+  sara-relay-server revoke <id>        remove an admitted computer (8+ characters of its id;
+                                       its other mailboxes go with it)
   sara-relay-server push-key [FILE]    make the notification ticket key (default STATE_DIR/push.key)
                                        if missing, and print its public key for the phone app
   sara-relay-server version
@@ -174,7 +175,7 @@ fn main() -> ExitCode {
         ["push-key", file] => push_key(file.into()),
         ["revoke", id] => admission()
             .revoke(id)
-            .map(|id| println!("removed {id}"))
+            .map(|ids| ids.iter().for_each(|id| println!("removed {id}")))
             .map_err(|e| e.to_string()),
         ["version" | "--version" | "-V"] => {
             println!("sara-relay-server {}", env!("CARGO_PKG_VERSION"));
@@ -206,7 +207,7 @@ fn invite(days: u64) -> Result<(), String> {
             a.state.display()
         )
     })?;
-    eprintln!("Enter this code in SaraOS (Settings → AI → Mobile devices → relay). Valid {days} day(s), once:");
+    eprintln!("Enter this code in SaraOS under Relay server (Settings → AI → Mobile devices, or Settings → Device sharing). It admits one computer (its phone link and device sharing) once, within {days} day(s):");
     println!("{code}");
     Ok(())
 }
@@ -226,8 +227,16 @@ fn mailboxes() -> Result<(), String> {
     if list.is_empty() {
         println!("no admitted computers");
     }
-    for (id, at) in list {
-        println!("{}  admitted {}", &id[..16], unix_date(at));
+    for m in &list {
+        match &m.by {
+            None => println!("{}  admitted {}", &m.id[..16], unix_date(m.at)),
+            Some(by) => println!(
+                "{}  admitted {}  same computer as {}",
+                &m.id[..16],
+                unix_date(m.at),
+                &by[..16]
+            ),
+        }
     }
     Ok(())
 }
