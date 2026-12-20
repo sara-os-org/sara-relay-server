@@ -82,9 +82,10 @@ mailboxes admitted before. Phones are never registered with the relay.
 A computer has more than one mailbox (SaraOS: the phone link and device sharing). Once one
 of them is admitted with a code, the computer admits the others by sending a **voucher**
 in place of the code: `v:` followed by the admitted mailbox's secret in base64url (45
-characters). The relay admits the new mailbox if the vouching one was admitted with a code
-and has vouched for fewer than 3. A relay from before vouchers answers `3` (invite invalid),
-and the computer then needs one code per mailbox.
+characters). The relay admits the new mailbox if the vouching one is admitted; mailboxes
+admitted this way count as the same computer as the one admitted with the code, which may
+have at most 3 of them (removing it removes them too). A relay from before vouchers answers
+`3` (invite invalid), and the computer then needs one code per mailbox.
 
 The relay keeps no queue: a message to an end that is gone is dropped, and the session ends.
 It writes no request contents, addresses or ids to logs; its log has totals only.

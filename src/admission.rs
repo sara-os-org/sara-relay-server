@@ -6,10 +6,10 @@
 //! An invite is a file `<state>/invites/<sha256 of the code>` holding its expiry (Unix
 //! seconds). Using it deletes the file, so a code works once even with several processes.
 //!
-//! A computer listens on more than one mailbox (the phone link and device sharing). A mailbox
-//! admitted with a code may admit up to [`MAX_VOUCHED`] more with a voucher
-//! ([`sara_channel::relay::voucher`]); their files read `<admitted at> by=<the first one>`, and
-//! removing the first one removes them too.
+//! A computer listens on more than one mailbox (the phone link and device sharing). Once one
+//! is admitted with a code, the computer admits up to [`MAX_VOUCHED`] more with a voucher
+//! ([`sara_channel::relay::voucher`]); their files read `<admitted at> by=<the one admitted
+//! with the code>`, and removing that one removes them too.
 
 use sara_channel::{
     hex, mailbox_of,
@@ -143,25 +143,27 @@ impl Admission {
         Ok(())
     }
 
-    /// Admits `known` (a new mailbox's file) on behalf of `parent`, a mailbox admitted with an
-    /// invite code that has vouched for fewer than [`MAX_VOUCHED`] mailboxes.
+    /// Admits `known` (a new mailbox's file) on behalf of `parent`, an admitted mailbox. All
+    /// the mailboxes of one computer hang off the one admitted with a code (its "root"; a
+    /// vouched mailbox vouches on the root's behalf), and a root has at most [`MAX_VOUCHED`].
     fn vouch(&self, known: &Path, parent: &Key) -> Result<(), Refusal> {
         let parent = hex(parent);
         let text = std::fs::read_to_string(self.mailboxes().join(&parent))
             .map_err(|_| Refusal::InviteInvalid)?;
-        if parse_admitted(parent.clone(), &text).by.is_some() {
+        let root = parse_admitted(parent.clone(), &text).by.unwrap_or(parent);
+        if !self.mailboxes().join(&root).exists() {
             return Err(Refusal::InviteInvalid);
         }
         let vouched = self
             .list()
             .map_err(|_| Refusal::Busy)?
             .iter()
-            .filter(|a| a.by.as_deref() == Some(parent.as_str()))
+            .filter(|a| a.by.as_deref() == Some(root.as_str()))
             .count();
         if vouched >= MAX_VOUCHED {
             return Err(Refusal::InviteInvalid);
         }
-        write_new(known, format!("{} by={parent}", now()).as_bytes()).map_err(|_| Refusal::Busy)
+        write_new(known, format!("{} by={root}", now()).as_bytes()).map_err(|_| Refusal::Busy)
     }
 
     /// Creates an invite code valid for `days` days and returns it (`XXXX-XXXX-XXXX-XXXX`).
@@ -372,32 +374,35 @@ mod tests {
         assert_eq!(a.check(&mailbox_of(&first), Some(&code)), Ok(()));
         assert_eq!(a.check(&sibling, Some(&voucher(&first))), Ok(()));
         assert_eq!(a.check(&sibling, None), Ok(()));
-        // A vouched mailbox does not vouch in turn (no chains of strangers).
-        let grandchild = mailbox_of(&sara_channel::random::<32>().unwrap());
+        // A vouched mailbox vouches on behalf of the first one (a new sharing mailbox after
+        // a lost device, vouched by the phone link's), within the same limit.
         let sibling_secret: Key = sara_channel::random().unwrap();
         assert_eq!(
             a.check(&mailbox_of(&sibling_secret), Some(&voucher(&first))),
             Ok(())
         );
+        let grandchild = mailbox_of(&sara_channel::random::<32>().unwrap());
         assert_eq!(
             a.check(&grandchild, Some(&voucher(&sibling_secret))),
-            Err(Refusal::InviteInvalid)
+            Ok(())
         );
-        // At most MAX_VOUCHED per admitted mailbox.
-        assert_eq!(a.check(&[9; 32], Some(&voucher(&first))), Ok(()));
+        let first_id = hex(&mailbox_of(&first));
+        assert!(a
+            .list()
+            .unwrap()
+            .iter()
+            .filter(|m| m.id != first_id)
+            .all(|m| m.by.as_deref() == Some(first_id.as_str())));
+        // At most MAX_VOUCHED for one computer.
         assert_eq!(
             a.check(&[8; 32], Some(&voucher(&first))),
             Err(Refusal::InviteInvalid)
         );
-        let list = a.list().unwrap();
-        assert_eq!(list.len(), 4);
-        let first_id = hex(&mailbox_of(&first));
         assert_eq!(
-            list.iter()
-                .filter(|m| m.by.as_deref() == Some(first_id.as_str()))
-                .count(),
-            MAX_VOUCHED
+            a.check(&[8; 32], Some(&voucher(&sibling_secret))),
+            Err(Refusal::InviteInvalid)
         );
+        assert_eq!(a.list().unwrap().len(), 1 + MAX_VOUCHED);
         // Removing the first removes the ones it vouched for.
         assert_eq!(a.revoke(&first_id[..12]).unwrap().len(), 4);
         assert!(a.list().unwrap().is_empty());
