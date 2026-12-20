@@ -40,6 +40,7 @@ The first binary message is a **hello**:
 | Dial (phone) | `01 02` ‖ mailbox[32] |
 | Answer (computer, data) | `01 03` ‖ secret[32] ‖ session[16] |
 | Dial by code | `01 04` ‖ code[4] (big-endian) |
+| Push (computer) | `01 05` ‖ kind[1] ‖ reference[16] ‖ ticket (1–4096 bytes) — section 5 |
 
 The relay sends **notices**:
 
@@ -49,12 +50,14 @@ The relay sends **notices**:
 | Paired | `02` | Both ends are connected; from now on every binary message is the other end's, verbatim and in order. |
 | Incoming | `10` ‖ session[16] | (to a listener) A phone dialled: open a new connection and send Answer with this session within 15 s. |
 | Code | `03` ‖ code[4] | (to a listener) The pairing code it claimed (below). |
+| Pushed | `04` ‖ outcome[1] | (to a Push) `0` sent, `1` gone (forget the ticket), `2` try later. The relay then closes. |
 | Error | `EE` ‖ code[1] | Sent right before the relay closes. |
 
 Error codes: `1` bad hello, `2` invite required, `3` invite invalid, `4` offline (no computer
 listening), `5` busy, `6` replaced (the same computer listened again from another connection),
 `7` timeout (the computer did not answer, or an Answer matched nothing), `8` rate limited,
-`9` closed (the relay admits no new computers).
+`9` closed (the relay admits no new computers), `10` no notifications (this relay has no
+gateway).
 
 Flow: the computer keeps one Listen connection open. A phone Dials; the relay sends Incoming
 to the listener; the computer opens a second connection with Answer; the relay sends Paired to
@@ -129,7 +132,7 @@ pin the exact shape).
    `{"t":"approvals_changed",…}`, `{"t":"revoked"}` on its own.
 
 Calls: `status`, `threads`, `page`, `watch`, `send`, `check`, `stop`, `approvals`, `answer`,
-`push_token`.
+`push_target`, `notification` (section 5).
 
 ### Conversation
 
@@ -163,8 +166,51 @@ names the card and the `digest` the phone showed; the computer refuses it if the
 Cards that need a password on the computer (`on_computer`) cannot be answered from the phone.
 A message or a notification never stands in for an approval.
 
+## 5. Notifications
+
+While the app is closed, the computer can wake the phone through a **notification gateway**: a
+relay with credentials for Apple (APNs) and Google (FCM). The gateway learns only the kind of
+event and a random reference, never content, and stores nothing.
+
+**Ticket.** The app seals its notification address to the gateway's static public key (built
+into the app) with `Noise_N_25519_ChaChaPoly_BLAKE2s`, prologue `"sara-push/v1/"` ‖ gateway
+public key, a fresh ephemeral key per ticket:
+
+`01` ‖ key id[8] ‖ Noise message, where the key id is the first 8 bytes of
+`SHA-256(gateway public key)` and the payload is service[1] (`1` APNs, `2` FCM) ‖ flags[1]
+(`1`: APNs sandbox) ‖ token (ASCII letters, digits and `-_:.`, 1–1024 bytes).
+
+Only the gateway can open it, so neither the computer nor the relay the computer uses holds the
+token. The key id lets a gateway accept old keys while apps move to a new one.
+
+**Registering.** On every session the phone sends `push_target` with the gateway address
+(`wss://…`) and the ticket (base64url), or `null` to stop. The computer keeps it with the paired
+phone and forgets it when the phone is removed.
+
+**Sending.** When Sara finishes what a phone asked (kind `1`, `done`) or waits for an approval
+(kind `2`, `approval`), the computer opens a connection to the gateway, sends Push with the kind,
+a new random reference and the ticket, and waits for Pushed. On `gone` it forgets the ticket; on
+`later` it may try again a few times. A computer notifies only phones that are not connected at
+that moment. A gateway admits any computer (no invite), limits each ticket to a burst of 10 and
+30 an hour (error `8`), and answers `gone` for a ticket it cannot open.
+
+**What Apple and Google get.** The token, the app's bundle id (APNs) and:
+
+- APNs: an alert with a localization key (`SARA_PUSH_TITLE`, and `SARA_PUSH_DONE` or
+  `SARA_PUSH_APPROVAL`) and `mutable-content`, plus `"k": kind` and `"r": reference` (hex);
+  collapse id `sara-<kind>`.
+- FCM: a high-priority data message `{"k": kind, "r": reference}`, collapse key = kind.
+
+Both expire after one hour. **Reading the text.** The woken app (the iOS notification service
+extension, or the Android app) connects over the channel and sends `notification` with the
+reference; the computer answers the title and the start of the text, or `null` if it no longer
+knows the reference (it keeps recent ones in memory only). Then the app shows the notification.
+
+**Self-hosted relays.** The gateway is chosen by the app, not by the computer's relay: the
+official app's tickets are sealed to the official gateway, so a computer on any relay notifies
+through it. A relay operator who builds their own app runs their own gateway (README).
+
 ## Out of scope in version 1
 
-Files and photos, voice, the Sara Box screen, several computers in one app, direct (LAN)
-connections, and notification delivery (designed separately: the computer sends the
-notification service only the kind and a random reference, never content).
+Files and photos, voice, the Sara Box screen, several computers in one app, and direct (LAN)
+connections.

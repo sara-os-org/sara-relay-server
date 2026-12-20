@@ -71,6 +71,37 @@ By default the relay only accepts computers you invite.
 To let any computer use your relay, set `SARA_RELAY_REGISTRATION=open`. To stop admitting
 new ones, `closed`.
 
+## Notifications (optional)
+
+A relay can also wake phones whose app is closed (`PROTOCOL.md`, "Notifications"). This needs
+the credentials of the app you ship, so it is for the operator of an app: the official Sara app
+uses the official gateway whichever relay a computer uses. A relay without these settings
+answers "no notifications here" and works as before.
+
+1. Make the ticket key and put its public key into your app:
+   `sudo -u sara-relay sara-relay-server push-key` (writes `/var/lib/sara-relay-server/push.key`;
+   back it up: tickets made for it stop working without it).
+2. Copy the credentials to `/etc/sara-relay-server/` (owner `root`, group `sara-relay`, mode 0640)
+   and add to `/etc/sara-relay-server/config`:
+
+   ```sh
+   # iPhone (APNs): the .p8 auth key from your Apple developer account
+   SARA_PUSH_APNS_KEY=/etc/sara-relay-server/apns.p8
+   SARA_PUSH_APNS_KEY_ID=ABC123DEFG
+   SARA_PUSH_APNS_TEAM_ID=TEAM123456
+   SARA_PUSH_APNS_TOPIC=com.example.sara
+   # Android (FCM): a Firebase service account JSON with the Cloud Messaging role
+   SARA_PUSH_FCM_CREDENTIALS=/etc/sara-relay-server/fcm.json
+   ```
+
+3. `sudo systemctl restart sara-relay-server`. The log says `notifications on (apns+fcm)` and
+   the public key. To change keys, make a new one with `push-key /var/lib/sara-relay-server/push2.key`,
+   set `SARA_PUSH_KEYS=/var/lib/sara-relay-server/push2.key,/var/lib/sara-relay-server/push.key`
+   (current first), ship the app with the new key, and drop the old one later.
+
+The gateway stores nothing: each request carries the sealed token, which it opens in memory,
+sends to Apple or Google with only the kind of event and a random reference, and forgets.
+
 ## Manage
 
 | Task | Command |
@@ -78,6 +109,7 @@ new ones, `closed`.
 | List admitted computers | `sudo -u sara-relay sara-relay-server mailboxes` |
 | Remove one | `sudo -u sara-relay sara-relay-server revoke <first 8+ characters of its id>`, then `sudo systemctl restart sara-relay-server` to cut a connection that is open now |
 | Logs | `journalctl -u sara-relay-server` (start-up, errors and a totals line every 15 minutes) |
+| Notification key | `sudo -u sara-relay sara-relay-server push-key` prints the public key |
 | Update | install the new binary, `sudo systemctl restart sara-relay-server`. Paired phones reconnect by themselves. |
 | Uninstall | `sudo systemctl disable --now sara-relay-server`, remove the files above and `/var/lib/sara-relay-server` |
 
@@ -89,10 +121,13 @@ computer is decided on the computer (Settings → AI → Mobile devices), never 
 - **Sees while connected:** IP addresses, connection times, message sizes, and the random
   mailbox and session ids that route messages. Rate limits use in-memory hashes with a new
   random key on each restart.
-- **Never sees:** messages, keys, your phone's identity, notification tokens.
+- **Never sees:** messages, keys, your phone's identity. A relay that is also a notification
+  gateway opens a phone's notification token in memory while it sends one notification and
+  keeps it nowhere; a relay without the gateway never sees tokens.
 - **Keeps on disk:** its settings, the ids of admitted computers (`invite`/`closed` modes),
   unused invite codes (hashed) and, with `SARA_RELAY_DOMAIN`, its certificate.
-- **Logs:** totals only (connections, refusals, pairs).
+- **Logs:** totals only (connections, refusals, pairs, notifications sent).
+- **Gateway, on disk:** its ticket key and your APNs/FCM credentials.
 
 ## Develop
 

@@ -70,6 +70,37 @@
 어느 컴퓨터든 쓰게 하려면 `SARA_RELAY_REGISTRATION=open`, 새 컴퓨터를 더 받지 않으려면 `closed`로
 적어요.
 
+## 알림 (선택)
+
+중계 서버는 앱이 꺼진 휴대폰을 깨우는 알림도 보낼 수 있어요 (`PROTOCOL.md`, "Notifications").
+내놓는 앱의 자격 증명이 필요해서 앱을 운영하는 사람을 위한 기능이에요. 공식 Sara 앱은 컴퓨터가 어느
+중계 서버를 쓰든 공식 알림 서버를 거쳐요. 아래 설정이 없는 중계 서버는 "알림 없음"으로 답하고 예전처럼
+동작해요.
+
+1. 표(ticket) 키를 만들고 공개 키를 앱에 넣어요:
+   `sudo -u sara-relay sara-relay-server push-key` (`/var/lib/sara-relay-server/push.key`에 써요.
+   잃으면 그 키로 만든 표를 못 쓰니 백업해 두세요.)
+2. 자격 증명을 `/etc/sara-relay-server/`에 두고(소유자 `root`, 그룹 `sara-relay`, 0640)
+   `/etc/sara-relay-server/config`에 더해요:
+
+   ```sh
+   # iPhone (APNs): Apple 개발자 계정의 .p8 인증 키
+   SARA_PUSH_APNS_KEY=/etc/sara-relay-server/apns.p8
+   SARA_PUSH_APNS_KEY_ID=ABC123DEFG
+   SARA_PUSH_APNS_TEAM_ID=TEAM123456
+   SARA_PUSH_APNS_TOPIC=com.example.sara
+   # Android (FCM): Cloud Messaging 권한이 있는 Firebase 서비스 계정 JSON
+   SARA_PUSH_FCM_CREDENTIALS=/etc/sara-relay-server/fcm.json
+   ```
+
+3. `sudo systemctl restart sara-relay-server`. 기록에 `notifications on (apns+fcm)`과 공개 키가
+   나와요. 키를 바꿀 때는 `push-key /var/lib/sara-relay-server/push2.key`로 새 키를 만들고
+   `SARA_PUSH_KEYS=/var/lib/sara-relay-server/push2.key,/var/lib/sara-relay-server/push.key`
+   (지금 키가 먼저)로 둔 뒤, 새 키를 넣은 앱을 내고 나중에 옛 키를 빼요.
+
+알림 서버는 아무것도 저장하지 않아요. 요청마다 봉인된 토큰이 함께 오고, 메모리에서 열어 알림 종류와
+무작위 참조 번호만 담아 Apple·Google로 보낸 뒤 잊어요.
+
 ## 관리
 
 | 할 일 | 명령 |
@@ -77,6 +108,7 @@
 | 연결된 컴퓨터 보기 | `sudo -u sara-relay sara-relay-server mailboxes` |
 | 하나 빼기 | `sudo -u sara-relay sara-relay-server revoke <id 앞 8자 이상>`. 지금 열려 있는 연결까지 끊으려면 `sudo systemctl restart sara-relay-server` |
 | 기록 보기 | `journalctl -u sara-relay-server` (시작, 오류, 15분마다 합계 한 줄) |
+| 알림 키 | `sudo -u sara-relay sara-relay-server push-key`가 공개 키를 보여 줘요 |
 | 업데이트 | 새 바이너리를 설치하고 `sudo systemctl restart sara-relay-server`. 연결된 휴대폰은 알아서 다시 접속해요. |
 | 지우기 | `sudo systemctl disable --now sara-relay-server`, 위에서 설치한 파일과 `/var/lib/sara-relay-server`를 지워요 |
 
@@ -87,10 +119,13 @@
 
 - **연결 중에 보는 것**: IP 주소, 연결 시각, 메시지 크기, 메시지 길을 찾는 무작위 메일함·세션 ID.
   접속 횟수는 실행할 때마다 키가 달라지는 해시값으로 메모리에서만 집계해요.
-- **보지 못하는 것**: 메시지, 키, 휴대폰이 누구인지, 알림 토큰.
+- **보지 못하는 것**: 메시지, 키, 휴대폰이 누구인지. 알림 서버를 겸하는 중계 서버는 알림 하나를
+  보내는 동안 휴대폰의 알림 토큰을 메모리에서 열고 어디에도 남기지 않아요. 알림 서버가 아닌 중계
+  서버는 토큰을 보지 못해요.
 - **디스크에 남기는 것**: 설정, 받아 준 컴퓨터의 ID(`invite`·`closed`), 아직 안 쓴 초대 코드(해시),
   `SARA_RELAY_DOMAIN`을 쓰면 인증서.
-- **기록**: 합계만 남겨요 (연결, 거절, 이어진 쌍 수).
+- **기록**: 합계만 남겨요 (연결, 거절, 이어진 쌍 수, 보낸 알림 수).
+- **알림 서버의 디스크**: 표 키와 APNs·FCM 자격 증명.
 
 ## 개발
 

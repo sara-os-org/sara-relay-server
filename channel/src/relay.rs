@@ -2,7 +2,10 @@
 //! (`PROTOCOL.md`, "Relay"). After [`Notice::Paired`] the relay forwards binary messages
 //! verbatim and this module is no longer involved.
 
-use crate::Key;
+use crate::{
+    push::{Kind, Outcome, Reference, MAX_TICKET, REFERENCE_LEN},
+    Key,
+};
 
 pub const VERSION: u8 = 1;
 /// Length of a session id the relay hands out for one phone connection.
@@ -24,12 +27,21 @@ pub enum Hello {
     /// Reach the listener that holds the short pairing `code` ([`Control::Claim`]), without
     /// knowing its mailbox.
     DialCode { code: u32 },
+    /// Computer: ask this relay's notification gateway to notify the phone whose `ticket`
+    /// ([`crate::push`]) this is. The relay answers [`Notice::Pushed`] (or an error) and
+    /// closes.
+    Push {
+        kind: Kind,
+        reference: Reference,
+        ticket: Vec<u8>,
+    },
 }
 
 const LISTEN: u8 = 1;
 const DIAL: u8 = 2;
 const ANSWER: u8 = 3;
 const DIAL_CODE: u8 = 4;
+const PUSH: u8 = 5;
 
 impl Hello {
     pub fn encode(&self) -> Vec<u8> {
@@ -55,6 +67,16 @@ impl Hello {
             Hello::DialCode { code } => {
                 b.push(DIAL_CODE);
                 b.extend_from_slice(&code.to_be_bytes());
+            }
+            Hello::Push {
+                kind,
+                reference,
+                ticket,
+            } => {
+                b.push(PUSH);
+                b.push(*kind as u8);
+                b.extend_from_slice(reference);
+                b.extend_from_slice(ticket);
             }
         }
         b
@@ -89,6 +111,19 @@ impl Hello {
             DIAL_CODE if rest.len() == 4 => Some(Hello::DialCode {
                 code: u32::from_be_bytes(rest.try_into().ok()?),
             }),
+            PUSH => {
+                let (&kind, rest) = rest.split_first()?;
+                let reference = rest.get(..REFERENCE_LEN)?.try_into().ok()?;
+                let ticket = &rest[REFERENCE_LEN..];
+                if ticket.is_empty() || ticket.len() > MAX_TICKET {
+                    return None;
+                }
+                Some(Hello::Push {
+                    kind: Kind::from_u8(kind)?,
+                    reference,
+                    ticket: ticket.to_vec(),
+                })
+            }
             _ => None,
         }
     }
@@ -116,6 +151,8 @@ pub enum Refusal {
     RateLimited = 8,
     /// This relay does not register new mailboxes.
     Closed = 9,
+    /// This relay sends no notifications (no gateway configured).
+    NoPush = 10,
 }
 
 impl Refusal {
@@ -131,6 +168,7 @@ impl Refusal {
             7 => Timeout,
             8 => RateLimited,
             9 => Closed,
+            10 => NoPush,
             _ => return None,
         })
     }
@@ -147,12 +185,15 @@ pub enum Notice {
     Incoming(SessionId),
     /// (to a listener) The short pairing code it claimed with [`Control::Claim`].
     Code(u32),
+    /// (to a [`Hello::Push`]) What became of the notification.
+    Pushed(Outcome),
     Error(Refusal),
 }
 
 const READY: u8 = 0x01;
 const PAIRED: u8 = 0x02;
 const CODE: u8 = 0x03;
+const PUSHED: u8 = 0x04;
 const INCOMING: u8 = 0x10;
 const ERROR: u8 = 0xEE;
 
@@ -171,6 +212,7 @@ impl Notice {
                 b.extend_from_slice(&c.to_be_bytes());
                 b
             }
+            Notice::Pushed(o) => vec![PUSHED, *o as u8],
             Notice::Error(r) => vec![ERROR, *r as u8],
         }
     }
@@ -185,6 +227,7 @@ impl Notice {
             [CODE, rest @ ..] if rest.len() == 4 => {
                 Some(Notice::Code(u32::from_be_bytes(rest.try_into().ok()?)))
             }
+            [PUSHED, o] => Some(Notice::Pushed(Outcome::from_u8(*o)?)),
             [ERROR, r] => Some(Notice::Error(Refusal::from_u8(*r)?)),
             _ => None,
         }
@@ -244,6 +287,11 @@ mod tests {
             },
             Hello::DialCode { code: 7 },
             Hello::DialCode { code: u32::MAX },
+            Hello::Push {
+                kind: Kind::Approval,
+                reference: [5; 16],
+                ticket: vec![1, 2, 3],
+            },
         ] {
             assert_eq!(Hello::decode(&h.encode()), Some(h));
         }
@@ -256,7 +304,9 @@ mod tests {
             Notice::Paired,
             Notice::Incoming([9; 16]),
             Notice::Code(42),
+            Notice::Pushed(Outcome::Gone),
             Notice::Error(Refusal::Offline),
+            Notice::Error(Refusal::NoPush),
         ] {
             assert_eq!(Notice::decode(&n.encode()), Some(n));
         }
@@ -280,5 +330,20 @@ mod tests {
         assert_eq!(Hello::decode(&[1, 4, 0, 0, 7]), None);
         assert_eq!(Notice::decode(&[CODE, 0, 7]), None);
         assert_eq!(Control::decode(&[CLAIM, 0]), None);
+        // A push needs a known kind, a whole reference and a ticket.
+        assert_eq!(Hello::decode(&[1, 5, 1]), None);
+        assert_eq!(
+            Hello::decode(&[[1, 5, 1].as_slice(), &[0; 16]].concat()),
+            None
+        );
+        assert_eq!(
+            Hello::decode(&[[1, 5, 9].as_slice(), &[0; 17]].concat()),
+            None
+        );
+        assert_eq!(
+            Hello::decode(&[[1, 5, 1].as_slice(), &[0; 16], &[7; MAX_TICKET + 1]].concat()),
+            None
+        );
+        assert_eq!(Notice::decode(&[PUSHED, 7]), None);
     }
 }

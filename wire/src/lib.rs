@@ -75,12 +75,37 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choices: Vec<(String, String)>,
     },
-    /// Where to send notifications while the app is closed (`None`: stop).
-    /// `service`: `apns` or `fcm`. → `Done`
-    PushToken {
-        service: String,
-        token: Option<String>,
-    },
+    /// Where to send notifications while the app is closed (`None`: stop). The phone sends
+    /// it on every session (tokens change). → `Done`
+    PushTarget { target: Option<PushTarget> },
+    /// The text of a notification the phone was woken for, by the reference it carried.
+    /// → [`ReplyBody::Notification`]
+    Notification { reference: String },
+}
+
+/// A notification gateway and the phone's ticket for it (`PROTOCOL.md`, "Notifications").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushTarget {
+    /// The gateway's address (`wss://…`), as built into the app.
+    pub gateway: String,
+    /// The phone's notification token sealed to the gateway's key, base64url. Only the gateway
+    /// can open it.
+    pub ticket: String,
+}
+
+/// What a notification stands for, read over the end-to-end channel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    /// `done` (Sara finished what the phone asked) or `approval` (Sara waits for one).
+    pub kind: String,
+    /// 0: the conversation with Sara; otherwise the work thread.
+    pub thread: i64,
+    /// Short title, in the computer's language (the approval's title for `approval`).
+    pub title: String,
+    /// The start of Sara's answer for `done`; empty for `approval`.
+    pub text: String,
+    /// Unix seconds.
+    pub at: i64,
 }
 
 /// Computer → phone.
@@ -129,11 +154,25 @@ pub enum ToPhone {
 pub enum ReplyBody {
     Done,
     Status(Status),
-    Threads { threads: Vec<ThreadInfo> },
-    Page { entries: Vec<Entry>, more: bool },
+    Threads {
+        threads: Vec<ThreadInfo>,
+    },
+    Page {
+        entries: Vec<Entry>,
+        more: bool,
+    },
     Receipt(Receipt),
-    Approvals { approvals: Vec<Approval> },
-    Error { code: ErrorCode, message: String },
+    Approvals {
+        approvals: Vec<Approval>,
+    },
+    /// `None`: the computer does not know the reference (too old, or it restarted).
+    Notification {
+        notification: Option<Notification>,
+    },
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,6 +365,35 @@ mod tests {
             r#"{"t":"reply","id":7,"body":{"r":"receipt","request":"00112233445566778899aabbccddeeff","state":"duplicate"}}"#
         );
         assert_eq!(ToPhone::Paired.to_json(), br#"{"t":"paired"}"#);
+        let note = ToPhone::Reply {
+            id: 2,
+            body: ReplyBody::Notification {
+                notification: Some(Notification {
+                    kind: "done".into(),
+                    thread: 0,
+                    title: "Sara".into(),
+                    text: "끝".into(),
+                    at: 1,
+                }),
+            },
+        };
+        assert_eq!(
+            String::from_utf8(note.to_json()).unwrap(),
+            r#"{"t":"reply","id":2,"body":{"r":"notification","notification":{"kind":"done","thread":0,"title":"Sara","text":"끝","at":1}}}"#
+        );
+        let target = ToPc::Call {
+            id: 3,
+            call: Call::PushTarget {
+                target: Some(PushTarget {
+                    gateway: "wss://g".into(),
+                    ticket: "AQ".into(),
+                }),
+            },
+        };
+        assert_eq!(
+            String::from_utf8(target.to_json()).unwrap(),
+            r#"{"t":"call","id":3,"call":{"c":"push_target","target":{"gateway":"wss://g","ticket":"AQ"}}}"#
+        );
         assert_eq!(
             String::from_utf8(ToPhone::error(1, ErrorCode::OnComputer, "x").to_json()).unwrap(),
             r#"{"t":"reply","id":1,"body":{"r":"error","code":"on_computer","message":"x"}}"#
@@ -357,9 +425,21 @@ mod tests {
             },
             ToPc::Call {
                 id: 3,
-                call: Call::PushToken {
-                    service: "apns".into(),
-                    token: None,
+                call: Call::PushTarget { target: None },
+            },
+            ToPc::Call {
+                id: 4,
+                call: Call::PushTarget {
+                    target: Some(PushTarget {
+                        gateway: "wss://relay.sara-os.com".into(),
+                        ticket: "AQ".into(),
+                    }),
+                },
+            },
+            ToPc::Call {
+                id: 5,
+                call: Call::Notification {
+                    reference: "00112233445566778899aabbccddeeff".into(),
                 },
             },
         ];

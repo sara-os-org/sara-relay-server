@@ -2,10 +2,11 @@
 //! the mailbox, then forwards binary messages between them verbatim. It never sees keys or
 //! plaintext, stores no messages and logs no addresses or ids (`PROTOCOL.md`).
 
-use crate::{admission::Admission, limit::Limiter};
+use crate::{admission::Admission, limit::Limiter, push::Gateway};
 use futures_util::{SinkExt, StreamExt};
 use sara_channel::{
     mailbox_of,
+    push::{Kind, Reference},
     relay::{Control, Hello, Notice, Refusal, SessionId},
     Key,
 };
@@ -121,6 +122,8 @@ pub struct Relay {
     by_mailbox: Limiter,
     next: AtomicU64,
     pub stats: Stats,
+    /// Notifications (`None`: this relay sends none).
+    pub gateway: Option<Gateway>,
 }
 
 /// Decrements a counter when dropped.
@@ -137,7 +140,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Relay {
-    pub fn new(settings: Settings, admission: Admission) -> Arc<Self> {
+    pub fn new(settings: Settings, admission: Admission, gateway: Option<Gateway>) -> Arc<Self> {
         Arc::new(Relay {
             by_ip: Limiter::new(settings.hellos_per_minute, settings.hellos_per_minute),
             by_mailbox: Limiter::new(settings.dials_per_minute, settings.dials_per_minute),
@@ -148,6 +151,7 @@ impl Relay {
             codes: Mutex::default(),
             next: AtomicU64::new(1),
             stats: Stats::default(),
+            gateway,
         })
     }
 
@@ -163,6 +167,9 @@ impl Relay {
         self.by_ip.sweep();
         self.by_mailbox.sweep();
         self.admission.prune();
+        if let Some(g) = &self.gateway {
+            g.sweep();
+        }
     }
 
     /// Serves one accepted connection to the end.
@@ -189,6 +196,25 @@ impl Relay {
                 Some(mailbox) => self.dial(ws, mailbox).await,
                 None => self.refuse(&mut ws, Refusal::Offline).await,
             },
+            Hello::Push {
+                kind,
+                reference,
+                ticket,
+            } => self.push(ws, kind, reference, ticket).await,
+        }
+    }
+
+    /// One notification request: answer what became of it, then close.
+    async fn push(&self, mut ws: Socket, kind: Kind, reference: Reference, ticket: Vec<u8>) {
+        let Some(gateway) = &self.gateway else {
+            return self.refuse(&mut ws, Refusal::NoPush).await;
+        };
+        match gateway.send(kind, &reference, &ticket).await {
+            Ok(outcome) => {
+                let _ = self.notice(&mut ws, Notice::Pushed(outcome)).await;
+                let _ = timeout(self.settings.write, ws.close(None)).await;
+            }
+            Err(r) => self.refuse(&mut ws, r).await,
         }
     }
 
@@ -498,11 +524,19 @@ mod tests {
     type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
     async fn start(mode: Registration, settings: Settings) -> (std::net::SocketAddr, Arc<Relay>) {
+        start_with(mode, settings, None).await
+    }
+
+    async fn start_with(
+        mode: Registration,
+        settings: Settings,
+        gateway: Option<Gateway>,
+    ) -> (std::net::SocketAddr, Arc<Relay>) {
         let state = std::env::temp_dir().join(format!(
             "sara-relay-it-{}",
             ch::hex(&ch::random::<8>().unwrap())
         ));
-        let relay = Relay::new(settings, Admission { mode, state });
+        let relay = Relay::new(settings, Admission { mode, state }, gateway);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let r = relay.clone();
@@ -900,5 +934,60 @@ mod tests {
             .unwrap();
         s.send(Message::binary(vec![9, 9, 9])).await.unwrap();
         assert_eq!(notice(&mut s).await, Some(Notice::Error(Refusal::BadHello)));
+    }
+
+    #[tokio::test]
+    async fn notifications_through_the_relay() {
+        use crate::push::tests::{apns, fake};
+        use sara_channel::push::{self, Destination, Outcome, Service};
+        // Without a gateway: refused with "no notifications here".
+        let (addr, _) = start(Registration::Invite, Settings::default()).await;
+        let hello = Hello::Push {
+            kind: Kind::Done,
+            reference: [1; 16],
+            ticket: vec![1; 40],
+        };
+        let mut c = connect(addr, hello.clone()).await;
+        assert_eq!(notice(&mut c).await, Some(Notice::Error(Refusal::NoPush)));
+
+        // With one: needs no admission (a computer on any relay may use it).
+        let (base, seen) = fake(vec![(200, String::new())]).await;
+        let k = ch::Keypair::generate().unwrap();
+        let gw = Gateway::new(vec![k.clone()], Some(apns(&base)), None).unwrap();
+        let (addr, relay) = start_with(Registration::Closed, Settings::default(), Some(gw)).await;
+        let ticket = push::seal(
+            &k.public,
+            &Destination {
+                service: Service::Apns,
+                token: "feed".into(),
+                sandbox: false,
+            },
+        )
+        .unwrap();
+        let mut c = connect(
+            addr,
+            Hello::Push {
+                kind: Kind::Approval,
+                reference: [2; 16],
+                ticket,
+            },
+        )
+        .await;
+        assert_eq!(notice(&mut c).await, Some(Notice::Pushed(Outcome::Sent)));
+        assert!(read(&mut c).await.is_none());
+        assert_eq!(seen.lock().unwrap()[0].path, "/3/device/feed");
+        assert_eq!(
+            relay
+                .gateway
+                .as_ref()
+                .unwrap()
+                .stats
+                .sent
+                .load(Ordering::Relaxed),
+            1
+        );
+        // A ticket it cannot open: gone.
+        let mut c = connect(addr, hello).await;
+        assert_eq!(notice(&mut c).await, Some(Notice::Pushed(Outcome::Gone)));
     }
 }
