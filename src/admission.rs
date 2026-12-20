@@ -154,6 +154,16 @@ impl Admission {
         if !self.mailboxes().join(&root).exists() {
             return Err(Refusal::InviteInvalid);
         }
+        // Count and write under one lock, across threads and processes sharing the state
+        // directory, so concurrent vouchers cannot pass the limit together.
+        std::fs::create_dir_all(&self.state).map_err(|_| Refusal::Busy)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.state.join("vouch.lock"))
+            .map_err(|_| Refusal::Busy)?;
+        lock.lock().map_err(|_| Refusal::Busy)?;
         let vouched = self
             .list()
             .map_err(|_| Refusal::Busy)?
