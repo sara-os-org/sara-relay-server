@@ -94,6 +94,13 @@ answers "no notifications here" and works as before.
    SARA_PUSH_FCM_CREDENTIALS=/etc/sara-relay-server/fcm.json
    ```
 
+   Copy a file over and set its owner and mode in one step, for example
+   `sudo install -o root -g sara-relay -m 0640 AuthKey_ABC123DEFG.p8 /etc/sara-relay-server/apns.p8`.
+   One APNs key serves both development builds (sandbox) and store builds: the app says which
+   in its ticket, so there is no sandbox setting. The Firebase project id is read from the JSON
+   file. The app needs the gateway's address (`wss://` and this relay's domain) and the public
+   key from step 1; with sara-mobile's core, pass both to `set_push`.
+
 3. `sudo systemctl restart sara-relay-server`. The log says `notifications on (apns+fcm)` and
    the public key. To change keys, make a new one with `push-key /var/lib/sara-relay-server/push2.key`,
    set `SARA_PUSH_KEYS=/var/lib/sara-relay-server/push2.key,/var/lib/sara-relay-server/push.key`
